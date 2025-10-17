@@ -1,0 +1,24 @@
+You are spending a total of **$936** on PPC Ads channels. This represents **31%** of your total budget.
+
+The PPC Ads channels are predicted to generate **1,782 clicks**, which is **27%** of the total predicted clicks.
+
+Here is a breakdown of your budget and predicted clicks across all channels categorized as PPC Ads:
+
+| Channel Name                  | Budget ($) | Predicted Clicks |
+| :---------------------------- | :--------- | :--------------- |
+| Large Molecule-PPC Ads        | 368        | 276              |
+| Sterile Injectables-PPC Ads   | 151        | 399              |
+| CDMO-PPC Ads                  | 143        | 85               |
+| Small Molecule-PPC Ads        | 136        | 214              |
+| API-PPC Ads                   | 79         | 208              |
+| Oral Solid Dose-PPC Ads       | 59         | 600              |
+| mAbs-PPC Ads                  | 0          | 0                |
+| **Total PPC Ads Spend**       | **936**    | **1782**         |
+
+**Key Insights:**
+
+*   PPC Ads account for a significant portion of the budget, with **$936** allocated.
+*   While mAbs-PPC Ads has a budget of $0 and 0 predicted clicks, other PPC channels are active contributors.
+*   Oral Solid Dose-PPC Ads stands out for its high efficiency, generating **600 clicks** with a relatively low budget of **$59**.
+*   Conversely, Large Molecule-PPC Ads receives the highest budget among PPC channels (**$368**) but yields fewer clicks (**276**) compared to some lower-budget PPC options.
+*   Sterile Injectables-PPC Ads and API-PPC Ads also demonstrate strong click generation relative to their spend.

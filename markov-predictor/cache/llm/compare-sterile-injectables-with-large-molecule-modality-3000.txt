@@ -1,0 +1,46 @@
+Here is a comparison between the Sterile Injectables and Large Molecule modalities, based on the provided optimization data.
+
+### Overall Modality Comparison
+
+The Large Molecule modality is allocated a significantly larger budget than Sterile Injectables but yields fewer predicted clicks.
+
+| Modality              | Total Budget | Budget % of Total | Total Predicted Clicks | Clicks % of Total |
+| :-------------------- | :----------- | :---------------- | :--------------------- | :---------------- |
+| **Sterile Injectables** | $281         | 9%                | 866                    | 13%               |
+| **Large Molecule**      | $554         | 18%               | 696                    | 11%               |
+
+**Key Insight:** Sterile Injectables achieves a higher percentage of total predicted clicks (13%) with a much lower percentage of the total budget (9%) compared to Large Molecule, which receives 18% of the budget for 11% of total clicks. This indicates a higher efficiency for Sterile Injectables in terms of click generation per dollar spent at the modality level.
+
+### Detailed Channel Performance Comparison
+
+#### Sterile Injectables Modality Channels
+
+| Channel                              | Budget | Predicted Clicks |
+| :----------------------------------- | :----- | :--------------- |
+| Sterile Injectables-PPC Ads          | $151   | 399              |
+| Sterile Injectables-Media Buy        | $80    | 96               |
+| Sterile Injectables-Linkedin Ads     | $32    | 158              |
+| Sterile Injectables-Google Display Ads | $18    | 213              |
+| Sterile Injectables-Linkedin Organic | $0     | 0                |
+
+**Key Insight:** Within Sterile Injectables, "Sterile Injectables-PPC Ads" receives the highest budget and generates the most clicks. Notably, "Sterile Injectables-Google Display Ads" is highly efficient, generating 213 clicks for only $18, equating to a very low predicted cost per click. "Sterile Injectables-Linkedin Organic" has no budget allocated and predicts no clicks.
+
+#### Large Molecule Modality Channels
+
+| Channel                            | Budget | Predicted Clicks |
+| :--------------------------------- | :----- | :--------------- |
+| Large Molecule-PPC Ads             | $368   | 276              |
+| Large Molecule-Google Display Ads  | $73    | 146              |
+| Large Molecule-Linkedin Ads        | $52    | 147              |
+| Large Molecule-Linkedin Organic    | $51    | 65               |
+| Large Molecule-Media Buy           | $10    | 62               |
+
+**Key Insight:** "Large Molecule-PPC Ads" commands the largest budget within this modality, $368, but its predicted clicks (276) are not as high as some other channels with less spend. The most efficient channels in Large Molecule, based on predicted cost per click, appear to be "Large Molecule-Linkedin Ads" and "Large Molecule-Media Buy".
+
+### Specific Channel Comparison Highlights
+
+*   **Highest Budget Allocation:** "Large Molecule-PPC Ads" has the highest single channel budget at $368, significantly more than any Sterile Injectables channel.
+*   **Most Clicks for a Channel:** "Sterile Injectables-PPC Ads" delivers the most clicks (399) among channels within both modalities, despite its budget ($151) being less than half of "Large Molecule-PPC Ads".
+*   **Efficiency:** "Sterile Injectables-Google Display Ads" (213 clicks for \$18) and "Sterile Injectables-Linkedin Ads" (158 clicks for \$32) demonstrate strong efficiency. Similarly, "Large Molecule-Linkedin Ads" (147 clicks for \$52) and "Large Molecule-Media Buy" (62 clicks for \$10) are efficient within the Large Molecule modality.
+
+In summary, the Sterile Injectables modality overall appears more click-efficient given its budget allocation compared to the Large Molecule modality. A deeper dive into individual channels reveals high-performing and highly efficient channels within both.

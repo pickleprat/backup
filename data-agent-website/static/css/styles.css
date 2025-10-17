@@ -1,0 +1,257 @@
+* {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+}
+
+body {
+    background-color: #f7f9fc;
+    color: #333;
+    line-height: 1.6;
+}
+
+.container {
+    max-width: 1000px;
+    margin: 0 auto;
+    padding: 20px;
+}
+
+h1 {
+    color: #0078d4;
+    margin-bottom: 20px;
+    text-align: center;
+    padding-bottom: 10px;
+    border-bottom: 1px solid #ddd;
+}
+
+h2 {
+    color: #0078d4;
+    margin: 15px 0;
+}
+
+.form-group {
+    margin-bottom: 15px;
+}
+
+label {
+    display: block;
+    margin-bottom: 5px;
+    font-weight: 600;
+}
+
+.form-control {
+    width: 100%;
+    padding: 10px;
+    border: 1px solid #ddd;
+    border-radius: 4px;
+    font-size: 16px;
+}
+
+.form-text {
+    color: #666;
+    font-size: 0.8em;
+    margin-top: 5px;
+    display: block;
+}
+
+.config-section, .interaction-section {
+    background-color: white;
+    border-radius: 8px;
+    padding: 20px;
+    margin-bottom: 20px;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+}
+
+.chat-container {
+    display: flex;
+    flex-direction: column;
+    height: 500px;
+    border: 1px solid #ddd;
+    border-radius: 4px;
+    overflow: hidden;
+}
+
+.chat-messages {
+    flex: 1;
+    padding: 15px;
+    overflow-y: auto;
+    background-color: #f9f9f9;
+}
+
+.message {
+    margin-bottom: 15px;
+    padding: 10px 15px;
+    border-radius: 18px;
+    max-width: 80%;
+    word-wrap: break-word;
+}
+
+.user-message {
+    background-color: #dcf8c6;
+    margin-left: auto;
+    border-top-right-radius: 4px;
+}
+
+.agent-message {
+    background-color: white;
+    margin-right: auto;
+    border-top-left-radius: 4px;
+    border: 1px solid #e5e5e5;
+}
+
+.message-input {
+    display: flex;
+    padding: 10px;
+    background-color: white;
+    border-top: 1px solid #ddd;
+}
+
+textarea {
+    flex: 1;
+    padding: 10px;
+    border: 1px solid #ddd;
+    border-radius: 4px;
+    resize: none;
+    height: 60px;
+    font-size: 16px;
+}
+
+.send-btn {
+    background-color: #0078d4;
+    color: white;
+    border: none;
+    border-radius: 4px;
+    padding: 0 20px;
+    margin-left: 10px;
+    cursor: pointer;
+    font-weight: bold;
+    transition: background-color 0.3s;
+}
+
+.send-btn:hover {
+    background-color: #005a9e;
+}
+
+.loading-container {
+    text-align: center;
+    padding: 20px;
+    margin-bottom: 15px;
+}
+
+.spinner {
+    display: inline-block;
+    width: 40px;
+    height: 40px;
+    border: 4px solid rgba(0, 120, 212, 0.2);
+    border-radius: 50%;
+    border-top: 4px solid #0078d4;
+    animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+}
+
+.error-message {
+    color: #d83b01;
+    margin-top: 5px;
+    font-size: 14px;
+}
+
+/* Markdown styling */
+.agent-message pre,
+.agent-message code {
+    white-space: pre-wrap;
+    background-color: #f5f5f5;
+    padding: 10px;
+    border-radius: 4px;
+    font-family: 'Consolas', 'Courier New', monospace;
+    overflow-x: auto;
+    max-width: 100%;
+    margin: 8px 0;
+}
+
+.agent-message code {
+    padding: 2px 4px;
+    background-color: #f0f0f0;
+    color: #e01e5a;
+}
+
+.agent-message p {
+    margin: 8px 0;
+}
+
+.agent-message h1,
+.agent-message h2,
+.agent-message h3,
+.agent-message h4,
+.agent-message h5,
+.agent-message h6 {
+    margin-top: 16px;
+    margin-bottom: 8px;
+    color: #0078d4;
+}
+
+.agent-message ul,
+.agent-message ol {
+    margin: 8px 0;
+    padding-left: 20px;
+}
+
+.agent-message blockquote {
+    border-left: 4px solid #ddd;
+    padding-left: 10px;
+    margin-left: 0;
+    color: #666;
+}
+
+.agent-message table {
+    border-collapse: collapse;
+    margin: 12px 0;
+    width: 100%;
+}
+
+.agent-message th,
+.agent-message td {
+    border: 1px solid #ddd;
+    padding: 8px;
+    text-align: left;
+}
+
+.agent-message th {
+    background-color: #f0f0f0;
+}
+
+/* Chart styles */
+.chart-container {
+    width: 100%;
+    height: 400px;
+    margin: 20px 0;
+    padding: 10px;
+    background-color: white;
+    border-radius: 8px;
+    border: 1px solid #ddd;
+    box-shadow: 0 2px 5px rgba(0,0,0,0.1);
+}
+
+.btn {
+    display: inline-block;
+    background-color: #0078d4;
+    color: white;
+    text-decoration: none;
+    padding: 10px 20px;
+    border-radius: 4px;
+    margin-top: 20px;
+    font-weight: bold;
+}
+
+.btn:hover {
+    background-color: #005a9e;
+}
+
+.error-page {
+    text-align: center;
+    padding: 50px 0;
+}

@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Fabric Data Agent Interface</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <div class="container">
+        <h1>Fabric Data Agent Interface</h1>
+        
+        <div class="config-section">
+            <h2>Configuration</h2>
+            <div class="form-group">
+                <label for="apiUrl">Data Agent API URL:</label>
+                <input type="text" id="apiUrl" class="form-control" value="https://api.fabric.microsoft.com/v1/workspaces/2a14e78e-2fa4-4d92-a56d-e46e105273fa/aiskills/b77425a0-4075-4d7b-8799-e963a66348ce/aiassistant/openai">
+            </div>
+            <div class="form-group">
+                <label for="apiKey">API Key (Bearer Token):</label>
+                <input type="password" id="apiKey" class="form-control" placeholder="Enter your API Key/Bearer Token">
+            </div>
+        </div>
+
+        <div class="interaction-section">
+            <h2>Ask Your Data</h2>
+            <div class="chat-container">
+                <div id="chatMessages" class="chat-messages"></div>
+                <div class="message-input">
+                    <textarea id="userInput" placeholder="Type your question here..."></textarea>
+                    <button id="sendButton" class="send-btn">Send</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="script.js"></script>
+</body>
+</html>

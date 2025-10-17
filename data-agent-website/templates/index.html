@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Fabric Data Agent Interface</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}">
+</head>
+<body>
+    <div class="container">
+        <h1>Fabric Data Agent Interface</h1>
+        
+        <div class="config-section">
+            <h2>Configuration</h2>
+            <div class="form-group">
+                <label for="apiUrl">Data Agent API URL:</label>
+                <input type="text" id="apiUrl" class="form-control" value="{{ api_url }}">
+            </div>
+            <div class="form-group">
+                <label for="apiKey">API Key (Bearer Token):</label>
+                <input type="password" id="apiKey" class="form-control" placeholder="Enter your API Key/Bearer Token">
+                <small class="form-text">Note: Your API key is stored only in your browser's session and is not saved on the server.</small>
+            </div>
+        </div>
+
+        <div class="interaction-section">
+            <h2>Ask Your Data</h2>
+            <div id="loading" class="loading-container" style="display: none;">
+                <div class="spinner"></div>
+                <p>Processing your question...</p>
+            </div>
+            <div class="chat-container">
+                <div id="chatMessages" class="chat-messages"></div>
+                <div class="message-input">
+                    <textarea id="userInput" placeholder="Type your question here..."></textarea>
+                    <button id="sendButton" class="send-btn">Send</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Markdown parsing library -->
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <!-- Chart.js for visualizations -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="{{ url_for('static', filename='js/script.js') }}"></script>
+</body>
+</html>

@@ -1,0 +1,1776 @@
+import pandas as pd
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.preprocessing import StandardScaler
+import numpy as np
+from collections import defaultdict
+from typing import Dict, List, Tuple
+from dataclasses import dataclass
+from scipy.optimize import minimize, differential_evolution
+from utils.whaf_if_analyzer import compare_scenarios, run_whatif_scenario, visualize_whatif_scenarios
+import dotenv 
+import os 
+
+dotenv.load_dotenv()
+
+INPUT_CSV = os.path.join(os.path.dirname(__file__), "data", "ai_studio_code.csv")  
+ATTRIBUTION_GROUP_FIELDS = ["Modalities", "quarter"]
+ML_GROUP_FIELDS = ["Modalities", "channel"]
+
+def add_quarter_b2b(df: pd.DataFrame, lookback_days: int = 90) -> pd.DataFrame:
+    print(f"\n[QUARTER ASSIGNMENT] Processing {len(df)} touchpoints with {lookback_days}-day lookback")
+    df = df.copy()
+    df["time"] = pd.to_datetime(df["time"])
+    
+    quarter_series = pd.Series(index=df.index, dtype=object)
+    print(f"[QUARTER ASSIGNMENT] Found {df['cookie'].nunique()} unique users, {df['Modalities'].nunique()} campaign types")
+    
+    for _, g in df.groupby(["Modalities", "cookie"]):
+        if (g["conversion"] == 1).any():
+            conversion_date = g.loc[g["conversion"] == 1, "time"].min()
+            conversion_quarter = conversion_date.to_period("Q")
+            cutoff_date = conversion_date - pd.Timedelta(days=lookback_days)
+            valid_touches = g[g["time"] >= cutoff_date]
+            
+            # Assign quarter to valid touches
+            quarter_series.loc[valid_touches.index] = str(conversion_quarter)
+            # Explicitly set None for excluded touches
+            excluded_touches = g[g["time"] < cutoff_date]
+            quarter_series.loc[excluded_touches.index] = None
+        else:
+            # Non-converting: apply same lookback window from last touch
+            last_touch_date = g["time"].max()
+            last_quarter = last_touch_date.to_period("Q")
+            cutoff_date = last_touch_date - pd.Timedelta(days=lookback_days)
+            valid_touches = g[g["time"] >= cutoff_date]
+            
+            # Assign quarter to valid touches within lookback
+            quarter_series.loc[valid_touches.index] = str(last_quarter)
+            # Explicitly set None for excluded touches
+            excluded_touches = g[g["time"] < cutoff_date]
+            quarter_series.loc[excluded_touches.index] = None
+    
+    df["quarter"] = quarter_series
+    result_df = df.dropna(subset=["quarter"])
+    print(f"[QUARTER ASSIGNMENT] Kept {len(result_df)}/{len(df)} touchpoints after lookback filtering")
+    print(f"[QUARTER ASSIGNMENT] Quarters assigned: {sorted(result_df['quarter'].unique())}")
+    return result_df
+
+# Function 1: add_quarter_b2b
+# Goal: To clean the raw touchpoint data and assign each touchpoint to a specific quarter based on a 90-day lookback window.
+# Input: The raw df from INPUT_CSV (your touchpoint log).
+# Technical Logic:
+# It groups all touchpoints by user journey (cookie and Modalities).
+# For converting journeys: It finds the conversion date, calculates a 90-day lookback period from that date, and assigns the conversion's quarter to all touchpoints that fall within that window. Touchpoints outside the window are marked for removal (assigned None). The idea to give the conversion quarter to all the valid touchpoints is that all marketing touchpoints that contributed to Q3 conversions should be credited to Q3 performance
+# For non-converting journeys: It finds the last touchpoint date and applies the same 90-day lookback logic from that point backwards.
+# Output: A cleaned DataFrame where any touchpoint deemed irrelevant (outside the 90-day window) has been removed. The key new column is quarter.
+
+# ================== Markov Utilities ==================
+@dataclass
+class MarkovGroupResult:
+    base_conversion_prob: float
+    removal_effects: Dict[str, float]
+    weights: Dict[str, float]
+
+def build_paths(df: pd.DataFrame, group_fields: List[str]) -> Dict[Tuple, List[List[str]]]:
+    """
+    Build ordered channel paths per group (e.g. per Modalities × quarter).
+    """
+    print(f"\n[PATH BUILDING] Building paths grouped by {group_fields}")
+    print(f"[PATH BUILDING] Input data: {len(df)} touchpoints, {df['cookie'].nunique()} users")
+    paths_by_group = defaultdict(list)
+    df = df.sort_values(group_fields + ["cookie", "time"])
+
+    for keys, g in df.groupby(group_fields + ["cookie"], dropna=True):
+        group_key = keys[:-1]  # remove cookie
+        ordered = g.sort_values("time") # the groupby may not preserve the sorting order, and hence it is best to sort again since Markov model will be affected otherwise. 
+        path = ["START"]
+        path.extend(ordered["channel"].astype(str).tolist())
+        if (ordered["conversion"] == 1).any():
+            path.append("CONVERSION")
+        else:
+            path.append("NULL")
+        paths_by_group[group_key].append(path)
+
+    print(f"[PATH BUILDING] Created {len(paths_by_group)} groups with {sum(len(paths) for paths in paths_by_group.values())} total paths")
+    
+    # === DEBUGGING START ===
+    print(f"\n=== BUILD_PATHS VALIDATION ===")
+    print(f"Total groups created: {len(paths_by_group)}")
+    print(f"Total paths across all groups: {sum(len(paths) for paths in paths_by_group.values())}")
+    
+    # Inspect each group
+    for group_key, paths in paths_by_group.items():
+        print(f"\n--- GROUP: {group_key} ---")
+        print(f"Number of paths: {len(paths)}")
+        
+        # Count conversions vs non-conversions
+        conversions = sum(1 for path in paths if path[-1] == 'CONVERSION')
+        non_conversions = sum(1 for path in paths if path[-1] == 'NULL')
+        print(f"Conversions: {conversions}, Non-conversions: {non_conversions}")
+        
+        # Show sample paths
+        print("Sample paths:")
+        for i, path in enumerate(paths[:5]):  # Show first 5 paths
+            path_type = "CONVERTING" if path[-1] == 'CONVERSION' else "NON-CONVERTING"
+            print(f"  Path {i+1} ({path_type}): {' → '.join(path)}")
+        
+        # Validation checks for this group
+        print("Validation checks:")
+        all_start_with_start = all(path[0] == 'START' for path in paths)
+        all_end_properly = all(path[-1] in ['CONVERSION', 'NULL'] for path in paths)
+        print(f"  ✓ All paths start with START: {all_start_with_start}")
+        print(f"  ✓ All paths end with CONVERSION/NULL: {all_end_properly}")
+        
+        # Check for unique channels in this group
+        all_channels = set()
+        for path in paths:
+            all_channels.update(channel for channel in path if channel not in ['START', 'CONVERSION', 'NULL'])
+        print(f"  ✓ Unique channels in group: {sorted(all_channels)}")
+    # === DEBUGGING END ===
+    
+    return paths_by_group
+
+def transition_probs(paths):
+    counts = {}
+    #  ['START', 'Social', 'CONVERSION']: {['START', 'Social', 'Search', 'CONVERSION']: 0}
+    for p in paths:
+        for i in range(len(p) - 1):
+            a, b = p[i], p[i + 1]
+            counts.setdefault(a, {}).setdefault(b, 0)
+            counts[a][b] += 1
+    
+    probs = {a: {b: c / sum(counts[a].values()) for b, c in counts[a].items()} for a in counts}
+    return probs
+
+def conversion_probability_from_start(probs: Dict[str, Dict[str, float]]) -> float:
+    states = set(probs.keys())
+    for d in probs.values():
+        states.update(d.keys())
+    states.update({"START", "CONVERSION", "NULL"})
+    states = sorted(states)
+
+    idx = {s: i for i, s in enumerate(states)}
+    n = len(states)
+    A = np.zeros((n, n))
+    b = np.zeros(n)
+
+    # boundary
+    A[idx["CONVERSION"], idx["CONVERSION"]] = 1.0
+    b[idx["CONVERSION"]] = 1.0
+    A[idx["NULL"], idx["NULL"]] = 1.0
+    b[idx["NULL"]] = 0.0
+
+    for s in states:
+        if s in ("CONVERSION", "NULL"):
+            continue
+        A[idx[s], idx[s]] = 1.0
+        for t, p in probs.get(s, {}).items():
+            A[idx[s], idx[t]] -= p
+
+    x = np.linalg.solve(A, b)
+    return float(x[idx["START"]])
+
+def remove_channel_from_paths(paths: List[List[str]], channel_to_remove: str) -> List[List[str]]:
+    """
+    Improved Logic: When a channel is removed, the path terminates just before it.
+    This simulates the idea that the user's journey would have ended there.
+    """
+    new_paths = []
+    for p in paths:
+        # If the channel to remove is not in the path, keep the path as is.
+        if channel_to_remove not in p:
+            new_paths.append(p)
+            continue
+
+        try:
+            removal_index = p.index(channel_to_remove)
+            new_path = p[:removal_index]
+            
+            if len(new_path) == 1 and new_path[0] == "START":
+                 # If we only have ['START'], it's a non-converting path.
+                 new_path.append("NULL")
+            elif new_path[-1] not in ("CONVERSION", "NULL"):
+                 new_path.append("NULL")
+
+            new_paths.append(new_path)
+
+        except ValueError:
+            new_paths.append(p)
+            
+    return new_paths
+
+
+def compute_markov_effects(paths_by_group: Dict[Tuple, List[List[str]]]) -> Dict[Tuple, MarkovGroupResult]:
+    results = {}
+    # === DEBUGGING START: Focus on one group first ===
+    # group_to_debug = list(paths_by_group.keys())[26] # Pick the first group to analyze
+    # paths = paths_by_group[group_to_debug]
+    # group_key = group_to_debug
+    # === Use these variables instead of the loop for focused debugging ===
+    # === DEBUGGING END ===
+    
+    for group_key, paths in paths_by_group.items():
+        print(f"\n--- DEBUGGING MARKOV LOGIC FOR GROUP: {group_key} ---")
+        base_probs = transition_probs(paths) # all the paths per campaign type - quarter group are sent at a time to this function 
+        base_conv = conversion_probability_from_start(base_probs)
+
+        print("Base conv: ", base_conv)
+
+        channels = set(s for p in paths for s in p if s not in ("START", "CONVERSION", "NULL"))
+
+        removal_effects = {}
+        for ch in channels:
+            pruned_paths = remove_channel_from_paths(paths, ch)
+            pruned_probs = transition_probs(pruned_paths)
+            pruned_conv = conversion_probability_from_start(pruned_probs)
+            # This is the most important print statement!
+            print(f"    - Removing '{ch}':")
+            print(f"      Pruned Conversion Probability: {pruned_conv:.6f}")
+            print(f"      Change (Base - Pruned): {base_conv - pruned_conv:.6f}")
+            drop = max(0.0, base_conv - pruned_conv)
+            print("Pruned conversions: ", pruned_conv)
+            removal_effects[ch] = drop
+        total_drop = sum(removal_effects.values())
+        print(f"  Total Removal Effect (Sum of Drops): {total_drop:.6f}") 
+
+        weights = {ch: eff / total_drop for ch, eff in removal_effects.items()} if total_drop > 0 else {}
+        results[group_key] = MarkovGroupResult(base_conv, removal_effects, weights)
+    return results
+
+
+
+
+def prepare_weekly_data_for_attribution(campaign_df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Prepare weekly campaign data for attribution weight application.
+    No aggregation needed - weekly granularity is optimal for response curves.
+    
+    Input: Weekly campaign data with columns:
+    - Modalities, channel, spend, time, impressions, conversions
+    - Optional: clicks, campaign_id, campaign_name
+    
+    Output: Weekly data with quarter mapping for attribution weight application
+    """
+    print(f"\n[WEEKLY DATA PREP] Processing {len(campaign_df)} weekly campaign records")
+    # Validate required columns
+    required_cols = ["Modalities", "channel", "spend", "time", "impressions", "conversions"]
+    missing_cols = [col for col in required_cols if col not in campaign_df.columns]
+    if missing_cols:
+        raise ValueError(f"Missing required columns: {missing_cols}")
+    print(f"[WEEKLY DATA PREP] All required columns present: {required_cols}")
+    
+    # Convert time to datetime and create quarter mapping
+    df = campaign_df.copy()
+    df["time"] = pd.to_datetime(df["time"])
+    df["week"] = df["time"].dt.to_period("W").astype(str)
+    df["quarter"] = df["time"].dt.to_period("Q").astype(str)  # For attribution mapping
+    
+    # Add derived metrics at weekly level
+    df["ctr"] = df["clicks"] / df["impressions"].replace(0, 1) if "clicks" in df.columns else 0
+    df["cpc"] = df["spend"] / df["clicks"].replace(0, 1) if "clicks" in df.columns else 0
+    df["conversion_rate"] = df["conversions"] / df["clicks"].replace(0, 1) if "clicks" in df.columns else 0
+    df["cost_per_conversion"] = df["spend"] / df["conversions"].replace(0, 1)
+    
+    print(f"[WEEKLY DATA PREP] Output: {len(df)} records from {df['time'].min()} to {df['time'].max()}")
+    print(f"[WEEKLY DATA PREP] Campaign types: {sorted(df['Modalities'].unique())}")
+    print(f"[WEEKLY DATA PREP] Channels: {sorted(df['channel'].unique())}")
+    print(f"[WEEKLY DATA PREP] Total spend: ${df['spend'].sum():,.2f}, Total conversions: {df['conversions'].sum():.2f}")
+    return df
+
+def apply_adstock_transformation(spend_series: pd.Series, adstock_rate: float) -> pd.Series:
+    """
+    Apply adstock transformation with learned parameter.
+    """
+    adstocked = spend_series.copy()
+    for i in range(1, len(adstocked)):
+        adstocked.iloc[i] = spend_series.iloc[i] + adstock_rate * adstocked.iloc[i-1]
+    return adstocked
+
+
+def apply_saturation_curve(spend_series: pd.Series, alpha: float, gamma: float) -> pd.Series:
+    """
+    Apply Hill saturation transformation with learned parameters.
+    """
+    return (spend_series ** alpha) / (gamma ** alpha + spend_series ** alpha)
+
+
+def estimate_adstock_saturation_parameters(spend_series: pd.Series, conversions_series: pd.Series):  # should this be done per campaign type-channel combo?
+    """
+    INDUSTRY STANDARD: Fit adstock and saturation parameters by minimizing 
+    prediction error on the spend → conversion relationship.
+    
+    This directly optimizes the media transformation to best predict conversions.
+    """
+    print(f"[PARAMETER ESTIMATION] Estimating adstock/saturation parameters for {len(spend_series)} data points")
+    print(f"[PARAMETER ESTIMATION] Spend range: ${spend_series.min():.2f} - ${spend_series.max():.2f}, Mean: ${spend_series.mean():.2f}")
+    print(f"[PARAMETER ESTIMATION] Conversion range: {conversions_series.min():.2f} - {conversions_series.max():.2f}")
+    from sklearn.metrics import mean_squared_error
+    import numpy as np
+    
+    def media_response_function(spend, adstock_rate, alpha, gamma):
+        """Complete media response function: spend → adstocked → saturated → conversions"""
+        # Apply adstock transformation
+        adstocked = apply_adstock_transformation(spend, adstock_rate)
+        # Apply saturation transformation  
+        saturated = apply_saturation_curve(adstocked, alpha, gamma)
+        return saturated
+    
+    def objective_function(params):
+        adstock_rate, alpha, gamma, beta = params
+        
+        try:
+            # Apply media transformations
+            transformed_spend = media_response_function(spend_series, adstock_rate, alpha, gamma)
+            # print("transformed spend with saturation(adstocked) is :",transformed_spend)
+            # Linear response: conversions = beta * transformed_spend
+            predicted_conversions = beta * transformed_spend
+            
+            # Minimize mean squared error
+            mse = mean_squared_error(conversions_series, predicted_conversions)
+            return mse
+            
+        except:
+            return 1e6  # Return large error if transformation fails
+    
+    # Parameter bounds: [adstock_rate, alpha, gamma, beta]
+    # Scale gamma bounds to create realistic saturation curve (not too flat, not too steep)
+    spend_range = spend_series.max() - spend_series.min()
+    min_gamma = spend_series.mean() * 0.8  # At least 80% of mean spend
+    max_gamma = spend_series.max() * 3.0   # Up to 3x the max spend for balanced saturation
+    
+    bounds = [
+        (0, 0.9),           # adstock_rate: 0-90% carryover
+        (0.3, 2.5),         # alpha: saturation curve steepness (lower for gentler curves)
+        (min_gamma, max_gamma),  # gamma: saturation inflection point (scaled to spend)
+        (0, conversions_series.max() * 2) # beta: response coefficient, allow wider range
+    ]
+    initial_guess = [0.3, 2.0, spend_series.max() * 1.5, 1.0]  # Use 1.5x max spend as gamma initial guess
+    
+    print(f"[PARAMETER ESTIMATION] Gamma bounds: ${min_gamma:.2f} - ${max_gamma:.2f}")
+    print(f"[PARAMETER ESTIMATION] Initial guess: {initial_guess}")
+    
+    result = differential_evolution(objective_function, bounds, seed=42)
+    
+    if result.success:
+        # Calculate R² for model performance
+        adstock_rate, alpha, gamma, beta = result.x
+        transformed_spend = media_response_function(spend_series, adstock_rate, alpha, gamma)
+        predicted_conversions = beta * transformed_spend
+        
+        ss_res = np.sum((conversions_series - predicted_conversions) ** 2)
+        ss_tot = np.sum((conversions_series - np.mean(conversions_series)) ** 2)
+        r_squared = 1 - (ss_res / ss_tot) if ss_tot > 0 else 0
+        
+        print(f"[PARAMETER ESTIMATION] Optimization successful: adstock={adstock_rate:.3f}, alpha={alpha:.3f}, gamma={gamma:.0f}, R²={r_squared:.3f}")
+        print(f"[PARAMETER ESTIMATION] Transformed spend range: {transformed_spend.min():.3f} - {transformed_spend.max():.3f}")
+        
+        return {
+            'adstock_rate': adstock_rate,
+            'alpha': alpha,
+            'gamma': gamma,
+            'beta': beta,
+            'r_squared': r_squared,
+            'mse': result.fun
+        }
+    else:
+        # Fallback to defaults if optimization fails
+        print(f"[PARAMETER ESTIMATION] Optimization failed: {result.message}, using defaults")
+        return {
+            'adstock_rate': 0.3,
+            'alpha': 2.0,
+            'gamma': 0.5,
+            'beta': 1.0,
+            'r_squared': 0.0,
+            'mse': 1e6
+        }
+
+def prepare_response_curve_data_production(attributed_data: pd.DataFrame) -> pd.DataFrame:
+    """
+    PRODUCTION VERSION: Prepare attributed weekly data with learned parameters.
+    
+    This estimates optimal adstock/saturation parameters per combo using optimization.
+    """
+    print(f"\n[FEATURE ENGINEERING] Processing {len(attributed_data)} attributed records")
+    print(f"[FEATURE ENGINEERING] Date range: {attributed_data['time'].min()} to {attributed_data['time'].max()}")
+    df = attributed_data.copy()
+    
+    # Store learned parameters for each combo
+    learned_parameters = {}
+    response_data = []
+    combos = df.groupby(['Modalities', 'channel']).size()
+    print(f"[FEATURE ENGINEERING] Found {len(combos)} campaign-channel combinations: {dict(combos)}")
+    
+    for (Modalities, channel), group in df.groupby(['Modalities', 'channel']):
+        group = group.sort_values('time').copy()
+        
+        # Enhanced validation: Check data quality
+        if len(group) < 5:
+            print(f"⚠️  {Modalities}-{channel}: Only {len(group)} data points, using defaults")
+            params = {
+                'adstock_rate': 0.3, 'alpha': 2.0, 'gamma': 0.5, 'beta': 1.0,
+                'r_squared': 0.0, 'mse': 1e6, 'data_quality': 'insufficient'
+            }
+        elif group['spend'].sum() == 0:
+            print(f"⚠️  {Modalities}-{channel}: Zero spend, using defaults")
+            params = {
+                'adstock_rate': 0.3, 'alpha': 2.0, 'gamma': 0.5, 'beta': 1.0,
+                'r_squared': 0.0, 'mse': 1e6, 'data_quality': 'zero_spend'
+            }
+        else:
+            # Estimate parameters using optimization - PER COMBO
+            params = estimate_adstock_saturation_parameters(group['spend'], group['clicks'])
+            params['data_quality'] = 'good'
+            print(f"✅ {Modalities}-{channel}: adstock={params['adstock_rate']:.3f}, "
+                  f"alpha={params['alpha']:.3f}, gamma={params['gamma']:.3f}, "
+                  f"R²={params['r_squared']:.3f}")
+        
+        # Apply transformations with LEARNED parameters (not defaults)
+        group['adstocked_spend'] = apply_adstock_transformation(group['spend'], params['adstock_rate'])
+        group['saturated_spend'] = apply_saturation_curve(group['adstocked_spend'], params['alpha'], params['gamma'])
+        
+        # Store parameters for prediction phase
+        learned_parameters[(Modalities, channel)] = params  # check this - is this a nested list?
+        response_data.append(group)
+    
+    result_df = pd.concat(response_data, ignore_index=True)
+    
+    print(f"[FEATURE ENGINEERING] Output: {len(result_df)} records with engineered features")
+    print(f"[FEATURE ENGINEERING] Learned parameters for {len(learned_parameters)} combinations")
+    print(f"[FEATURE ENGINEERING] Feature columns: {[col for col in result_df.columns if 'spend' in col]}")
+    
+    # Return both data and learned parameters
+    return result_df, learned_parameters
+
+
+def generate_all_response_curves(
+    models: Dict, 
+    scalers: Dict, 
+    learned_parameters: Dict,
+    total_budget: float = None,
+    n_points: int = 50
+) -> Dict[Tuple, pd.DataFrame]:
+    """
+    Generate and store response curves for all channel combinations.
+    Now starts from $0 and uses dynamic maximum based on total budget.
+    """
+    all_curves = {}
+    for combo_key in models.keys():
+        Modalities, channel = combo_key
+        curve = generate_response_curves(
+            models=models,
+            scalers=scalers,
+            learned_parameters=learned_parameters,
+            Modalities=Modalities,
+            channel=channel,
+            total_budget=total_budget,
+            n_points=n_points
+        )
+        if curve is not None:
+            all_curves[combo_key] = curve
+    print(f"\n   Generated {len(all_curves)} response curves")
+    return all_curves
+
+def fit_ML_per_combo(response_ready_data: pd.DataFrame):
+    """
+    OPTION A: Fit separate ML model per (Modalities, channel) combo.
+    Best for B2B with distinct channel behaviors.
+    
+    Input: Output from prepare_response_curve_data() with adstocked/saturated spend
+    Output: Dictionary of trained models per combo
+    
+    FIXED: Now correctly trains models to predict attributed_conversions instead of clicks
+    """
+    
+    models = {}
+    scalers = {}
+    
+    for (Modalities, channel), group in response_ready_data.groupby(['Modalities', 'channel']):
+        if len(group) < 10:  # Need minimum data points
+            print(f"Skipping {Modalities}-{channel}: insufficient data ({len(group)} rows)")
+            continue
+            
+        # Features: spend variables + time features
+        feature_cols = ['saturated_spend', 'adstocked_spend', 'spend']
+        
+        # Add time features for seasonality
+        group_copy = group.copy()
+        group_copy['time'] = pd.to_datetime(group_copy['time'])
+        group_copy['month'] = group_copy['time'].dt.month
+        group_copy['quarter_month'] = group_copy['time'].dt.month % 3  # Month within quarter
+        group_copy['week_of_quarter'] = ((group_copy['time'] - group_copy['time'].dt.to_period('Q').dt.start_time).dt.days // 7)
+        
+        feature_cols.extend(['month', 'quarter_month', 'week_of_quarter'])
+        X = group_copy[feature_cols]
+        y = group_copy['clicks']  # Target: attributed conversions (correct!) 
+        
+        # Scale features
+        scaler = StandardScaler()
+        X_scaled = scaler.fit_transform(X)
+        
+        # Store feature names for consistent prediction
+        scaler.feature_names_in_ = X.columns.tolist()
+        
+        # Fit model
+        model = RandomForestRegressor(n_estimators=100, random_state=42)
+        model.fit(X_scaled, y)
+        
+        # Store model and scaler
+        combo_key = (Modalities, channel)
+        models[combo_key] = model
+        scalers[combo_key] = scaler
+        
+        print(f"Trained model for {Modalities}-{channel}: R² = {model.score(X_scaled, y):.3f} (predicting attributed_conversions)")
+    
+    return models, scalers
+
+def generate_response_curves(
+    models: Dict, 
+    scalers: Dict, 
+    learned_parameters: Dict,
+    Modalities: str, 
+    channel: str,
+    total_budget: float = None,
+    n_points: int = 50
+) -> pd.DataFrame:
+    """
+    Generate response curve for a specific Modalities-channel combination.
+    
+    Uses the LEARNED adstock/saturation parameters and trained ML model.
+    Now starts from $0 and uses dynamic maximum based on total budget.
+    
+    Input: Trained models, scalers, learned parameters, and combo specification
+    Output: DataFrame with spend levels and predicted conversions
+    """
+    print(f"[RESPONSE CURVES] Generating curve for {Modalities}-{channel}")
+    combo_key = (Modalities, channel)
+    
+    if combo_key not in models:
+        print(f"[RESPONSE CURVES] No model found for {Modalities}-{channel}")
+        return None
+    
+    if combo_key not in learned_parameters:
+        print(f"[RESPONSE CURVES] No learned parameters found for {Modalities}-{channel}")
+        return None
+    
+    model = models[combo_key]
+    scaler = scalers[combo_key]
+    params = learned_parameters[combo_key]
+    
+    # Dynamic spend range: start from $0, maximum based on total budget
+    min_spend = 0.0
+    if total_budget is not None:
+        # Set maximum to 3x the total budget to allow for extreme scenarios
+        max_spend = total_budget * 3.0
+    else:
+        # Fallback to a reasonable maximum if total_budget not provided
+        max_spend = 50000.0
+    
+    # Generate spend levels to test (now starting from $0)
+    spend_levels = np.linspace(min_spend, max_spend, n_points)
+    
+    predictions = []
+    
+    for spend in spend_levels:
+        # Apply transformations using LEARNED parameters
+        adstocked_spend = apply_adstock_transformation(pd.Series([spend]), params['adstock_rate']).iloc[0]
+        saturated_spend = apply_saturation_curve(pd.Series([adstocked_spend]), params['alpha'], params['gamma']).iloc[0]
+        
+        # Create feature vector with proper column names (using average time features)
+        feature_cols = ['saturated_spend', 'adstocked_spend', 'spend', 'month', 'quarter_month', 'week_of_quarter']
+        features = pd.DataFrame([[
+            saturated_spend, adstocked_spend, spend,
+            6, 1, 2  # Average month, quarter_month, week_of_quarter
+        ]], columns=feature_cols)
+        
+        # Scale and predict
+        features_scaled = scaler.transform(features)
+        pred_conversions = model.predict(features_scaled)[0]
+        
+        predictions.append({
+            'spend': spend,
+            'predicted_conversions': max(0, pred_conversions),  # Ensure non-negative
+            'roi': pred_conversions / spend if spend > 0 else 0,
+            'marginal_roi': None  # Will calculate below
+        })
+    
+    # Calculate marginal ROI
+    curve_df = pd.DataFrame(predictions)
+    curve_df['marginal_conversions'] = curve_df['predicted_conversions'].diff()
+    curve_df['marginal_spend'] = curve_df['spend'].diff()
+    curve_df['marginal_roi'] = curve_df['marginal_conversions'] / curve_df['marginal_spend']
+    
+    print(f"[RESPONSE CURVES] Generated {len(curve_df)} points from ${curve_df['spend'].min():,.0f} to ${curve_df['spend'].max():,.0f}")
+    print(f"[RESPONSE CURVES] Conversion range: {curve_df['predicted_conversions'].min():.2f} - {curve_df['predicted_conversions'].max():.2f}")
+    print(f"[RESPONSE CURVES] Max ROI: {curve_df['roi'].max():.4f}, Max marginal ROI: {curve_df['marginal_roi'].max():.4f}")
+    print(f"[RESPONSE CURVES] Zero spend conversions: {curve_df.iloc[0]['predicted_conversions']:.3f} (should be ~0)")
+    
+    return curve_df
+
+
+def optimize_budget_allocation(
+    total_budget: float,
+    response_curves: Dict[Tuple, pd.DataFrame],
+    target_month: int = 6,
+    target_quarter_month: int = 1,
+    target_week_of_quarter: int = 2,
+    method: str = 'SLSQP',
+) -> Dict:
+    """
+    Find optimal budget allocation using gradient-free optimization.
+    
+    Args:
+        total_budget: Total budget to allocate across channels
+        models: Dictionary of trained ML models per combo
+        scalers: Dictionary of feature scalers per combo
+        learned_parameters: Dictionary of media parameters per combo
+        target_month: Target month for optimization (1-12)
+        target_quarter_month: Month within quarter (0-2)
+        target_week_of_quarter: Week within quarter (0-12)
+        method: Optimization method ('SLSQP', 'COBYLA', or 'differential_evolution')
+        bounds_multiplier: Maximum spend per channel as multiple of equal allocation
+    
+    Returns:
+        Dictionary with optimal allocation and predicted results
+    """
+    
+    print(f"\n[BUDGET OPTIMIZATION] Starting optimization with ${total_budget:,.2f} budget")
+    print(f"[BUDGET OPTIMIZATION] Target period: Month {target_month}, Quarter Month {target_quarter_month}, Week {target_week_of_quarter}")
+    
+    # Get all available channel combinations
+    channel_combos = list(response_curves.keys())
+    n_channels = len(channel_combos)
+    print(f"[BUDGET OPTIMIZATION] Optimizing across {n_channels} channel combinations: {channel_combos}")
+    
+    if n_channels == 0:
+        raise ValueError("No trained models available for optimization")
+    
+    def create_optimization_objective():
+        """Create the objective function that ML models will optimize"""
+        
+        def objective_function(spend_allocation_vector):
+            """
+            Objective function: Returns NEGATIVE total conversions (for minimization)
+
+            Args:
+                spend_allocation_vector: Array of spend values per channel
+
+            Returns:
+                Negative total predicted conversions across all channels
+            """
+            total_conversions = 0
+
+            for i, combo_key in enumerate(channel_combos):
+                allocated_spend = spend_allocation_vector[i]
+
+                if allocated_spend <= 0:
+                    continue
+
+                try:
+                    # Get the pre-computed response curve for this combo
+                    curve = response_curves[combo_key]
+
+                    # Find the predicted conversions for the allocated spend
+                    # by interpolating from the response curve (now starts from $0)
+                    predicted_conversions = np.interp(
+                        allocated_spend,
+                        curve['spend'],
+                        curve['predicted_conversions']
+                    )
+
+                    total_conversions += predicted_conversions
+
+                except Exception as e:
+                    print(f"Error predicting for {combo_key}: {e}")
+                    continue
+
+            # Return negative for minimization (we want to maximize conversions)
+            return -total_conversions
+        
+        return objective_function
+    
+    # Create the objective function
+    objective = create_optimization_objective()
+    
+    # Define constraints and bounds
+    def budget_constraint(spend_vector):
+        """Constraint: Total spend must equal total budget"""
+        return total_budget - sum(spend_vector)
+    
+    # Determine effective channels from response curves
+    curve_stats = {}
+    for combo_key in channel_combos:
+        curve = response_curves.get(combo_key)
+        if curve is None or len(curve) == 0:
+            curve_stats[combo_key] = {'max_conv': 0.0, 'max_mroi': 0.0, 'effective': False}
+            continue
+        max_conv = float(np.nanmax(curve['predicted_conversions']))
+        # guard against NaNs/infs in marginal_roi
+        mroi_series = curve['marginal_roi'].replace([np.inf, -np.inf], np.nan)
+        max_mroi = float(np.nanmax(mroi_series)) if mroi_series.notna().any() else 0.0
+        effective = (max_conv > 0.0) and (max_mroi > 0.0)
+        curve_stats[combo_key] = {'max_conv': max_conv, 'max_mroi': max_mroi, 'effective': effective}
+
+    effective_combos = [ck for ck in channel_combos if curve_stats[ck]['effective']]
+    ineffective_combos = [ck for ck in channel_combos if not curve_stats[ck]['effective']]
+
+    # Per-channel spend caps from response curves to avoid extrapolation
+    channel_caps = {}
+    for ck in channel_combos:
+        curve = response_curves.get(ck)
+        cap = float(curve['spend'].max()) if (curve is not None and len(curve) > 0) else 0.0
+        channel_caps[ck] = cap if curve_stats[ck]['effective'] else 0.0
+
+    # Bounds: method-dependent
+    bounds = []
+    if method == 'differential_evolution':
+        # Use (0,1) fractions per channel; ineffective locked to 0
+        for ck in channel_combos:
+            if curve_stats[ck]['effective']:
+                bounds.append((0.0, 1.0))
+            else:
+                bounds.append((0.0, 0.0))
+    else:
+        # SLSQP: spend directly with equality constraint, cap by curve max spend
+        for ck in channel_combos:
+            bounds.append((0.0, channel_caps[ck]))
+    
+    # Initial guess: allocate only to effective channels, proportional to conversions at max marginal ROI
+    initial_guess = []
+    if len(effective_combos) > 0:
+        scores = {}
+        total_score = 0.0
+        for ck in effective_combos:
+            curve = response_curves[ck]
+            curve_clean = curve.dropna(subset=['marginal_roi'])
+            if len(curve_clean) > 0 and curve_clean['marginal_roi'].max() > 0:
+                idx = curve_clean['marginal_roi'].idxmax()
+            else:
+                idx = curve['predicted_conversions'].idxmax()
+            score = float(curve.loc[idx, 'predicted_conversions'])
+            scores[ck] = max(score, 0.0)
+            total_score += scores[ck]
+        # raw proportional allocation
+        for ck in channel_combos:
+            if curve_stats[ck]['effective'] and total_score > 0:
+                initial_guess.append(total_budget * (scores[ck] / total_score))
+            elif curve_stats[ck]['effective']:
+                initial_guess.append(total_budget / len(effective_combos))
+            else:
+                initial_guess.append(0.0)
+        # respect caps
+        initial_guess = [min(val, channel_caps[ck]) for val, ck in zip(initial_guess, channel_combos)]
+        # normalize to meet total_budget
+        s = sum(initial_guess)
+        if s > 0:
+            scale = total_budget / s
+            initial_guess = [val * scale for val in initial_guess]
+    else:
+        # fallback: equal allocation (should not happen but keeps solver stable)
+        initial_guess = [total_budget / n_channels] * n_channels
+    
+    # Debug summary
+    disabled = [(ck[0], ck[1]) for ck in ineffective_combos]
+    if disabled:
+        print(f"[BUDGET OPTIMIZATION] Disabled {len(disabled)} channels with zero/flat curves: {disabled}")
+    
+    # Constraints for scipy optimizers
+    constraints = [] if method == 'differential_evolution' else [{'type': 'eq', 'fun': budget_constraint}]
+    
+    # Run optimization
+    if method == 'differential_evolution':
+        # Global optimization with fraction-based parameterization
+        result = differential_evolution(
+            objective,
+            bounds,
+            seed=42,
+            maxiter=200,
+            popsize=20,
+            tol=1e-6,
+            updating='deferred'
+        )
+    else:
+        # Local optimization - faster
+        result = minimize(
+            objective,
+            initial_guess,
+            method=method,
+            bounds=bounds,
+            constraints=constraints,
+            options={'maxiter': 1000}
+        )
+    
+    if not result.success:
+        print(f"[BUDGET OPTIMIZATION] Optimization warning: {result.message}")
+    else:
+        print(f"[BUDGET OPTIMIZATION] Optimization successful using {method}")
+    
+    optimal_allocation = result.x
+    max_conversions = -result.fun  # Convert back from negative
+    print(f"[BUDGET OPTIMIZATION] Optimal allocation found: {max_conversions:.2f} total predicted conversions")
+
+    print("Optimization result lookslike this: ", result)
+    
+    # Create detailed results
+    optimization_results = {
+        'total_budget': total_budget,
+        'max_predicted_conversions': max_conversions,
+        'optimization_success': result.success,
+        'optimization_message': result.message,
+        'method_used': method,
+        'allocation_by_channel': {}
+    }
+    
+    # Calculate detailed metrics per channel
+    for i, combo_key in enumerate(channel_combos):
+        allocated_spend = optimal_allocation[i]
+        spend_percentage = (allocated_spend / total_budget) * 100
+        
+        # Predict conversions for this allocation
+        predicted_conversions = 0.0
+        roi = 0.0
+        
+        if allocated_spend > 0:
+            try:
+                # Use precomputed response curve to estimate conversions at this spend
+                curve = response_curves.get(combo_key)
+                if curve is not None and len(curve) > 0:
+                    predicted_conversions = float(np.interp(
+                        allocated_spend,
+                        curve['spend'],
+                        curve['predicted_conversions']
+                    ))
+                    roi = (predicted_conversions / allocated_spend) if allocated_spend > 0 else 0.0
+            except Exception as e:
+                print(f"Error calculating metrics for {combo_key}: {e}")
+        
+        optimization_results['allocation_by_channel'][combo_key] = {
+            'allocated_spend': allocated_spend,
+            'spend_percentage': spend_percentage,
+            'predicted_conversions': predicted_conversions,
+            'roi': roi
+        }
+    
+    return optimization_results
+
+
+def analyze_optimization_results(optimization_results: Dict, current_allocation: Dict = None) -> Dict:
+    """
+    Analyze and display optimization results with actionable insights.
+    
+    Args:
+        optimization_results: Output from optimize_budget_allocation()
+        current_allocation: Optional current spend allocation for comparison
+    
+    Returns:
+        Dictionary with analysis insights
+    """
+    
+    print("\n" + "="*70)
+    print("BUDGET OPTIMIZATION RESULTS")
+    print("="*70)
+    
+    total_budget = optimization_results['total_budget']
+    max_conversions = optimization_results['max_predicted_conversions']
+    success = optimization_results['optimization_success']
+    method = optimization_results['method_used']
+    
+    print(f"Total Budget: ${total_budget:,.0f}")
+    print(f"Predicted Conversions: {max_conversions:.1f}")
+    print(f"Optimization Status: {'✅ Success' if success else '❌ Failed'}")
+    print(f"Method Used: {method}")
+    
+    print(f"\n{'Channel':<25} {'Allocation':<12} {'%':<8} {'Pred Conv':<10} {'ROI':<8}")
+    print("-" * 70)
+    
+    insights = []
+    allocations = optimization_results['allocation_by_channel']
+    
+    # Sort by allocation amount
+    sorted_allocations = sorted(
+        allocations.items(), 
+        key=lambda x: x[1]['allocated_spend'], 
+        reverse=True
+    )
+    
+    for combo_key, data in sorted_allocations:
+        Modalities, channel = combo_key
+        channel_name = f"{Modalities}-{channel}"
+        
+        allocated = data['allocated_spend']
+        percentage = data['spend_percentage']
+        pred_conv = data['predicted_conversions']
+        roi = data['roi']
+        
+        print(f"{channel_name:<25} ${allocated:<11,.0f} {percentage:<7.1f}% {pred_conv:<9.1f} {roi:<7.2f}")
+        
+        # Generate insights
+        if percentage > 30:
+            insights.append(f"🎯 {channel_name}: High allocation ({percentage:.1f}%) - Primary driver")
+        elif percentage < 5 and allocated > 0:
+            insights.append(f"⚠️  {channel_name}: Low allocation ({percentage:.1f}%) - Consider reallocation")
+        
+        if roi > 0.5:
+            insights.append(f"💰 {channel_name}: High ROI ({roi:.2f}) - Efficient channel")
+        elif roi < 0.1 and allocated > 0:
+            insights.append(f"📉 {channel_name}: Low ROI ({roi:.2f}) - Review performance")
+    
+    # Display insights
+    if insights:
+        print(f"\n{'OPTIMIZATION INSIGHTS:'}")
+        print("-" * 30)
+        for insight in insights:
+            print(insight)
+    
+    # Comparison with current allocation if provided
+    if current_allocation:
+        print(f"\n{'ALLOCATION CHANGES:'}")
+        print("-" * 20)
+        
+        for combo_key, data in allocations.items():
+            if combo_key in current_allocation:
+                current = current_allocation[combo_key]
+                optimal = data['allocated_spend']
+                change = optimal - current
+                change_pct = (change / current * 100) if current > 0 else 0
+                
+                channel_name = f"{combo_key[0]}-{combo_key[1]}"
+                
+                if abs(change_pct) > 10:  # Significant change
+                    direction = "📈 Increase" if change > 0 else "📉 Decrease"
+                    print(f"{direction} {channel_name}: ${change:+,.0f} ({change_pct:+.1f}%)")
+    
+    return {
+        'total_conversions': max_conversions,
+        'insights': insights,
+        'top_channels': sorted_allocations[:3],
+        'optimization_success': success
+    }
+
+
+def run_complete_budget_optimization_pipeline(
+    attributed_data: pd.DataFrame,
+    total_budget: float,
+    target_month: int = 6,
+    target_quarter_month: int = 1,
+    target_week_of_quarter: int = 2,
+    optimization_method: str = 'SLSQP'
+) -> Tuple[Dict, Dict]:
+    """
+    Complete pipeline: Feature engineering → ML training → Budget optimization
+    
+    Args:
+        attributed_data: Weekly attributed conversions data
+        total_budget: Total budget to optimize
+        target_month: Target month for optimization (1-12)
+        target_quarter_month: Month within quarter (0-2)
+        target_week_of_quarter: Week within quarter (0-12)
+        optimization_method: Optimization algorithm to use
+    
+    Returns:
+        Tuple of (optimization_results, analysis_insights)
+    """
+    
+    print("Running Complete Budget Optimization Pipeline...")
+    print("="*60)
+    
+    # Step 1: Feature Engineering
+    print("\n1️⃣ Feature Engineering & Parameter Learning...")
+    response_data, learned_parameters = prepare_response_curve_data_production(attributed_data)
+    print(f"   Learned parameters for {len(learned_parameters)} channel combinations")
+    
+    # Step 2: ML Model Training
+    print("\n2️⃣ Training ML Models...")
+    models, scalers = fit_ML_per_combo(response_data)
+
+    print("The strucutre of response data is as follows: ")
+    print(f"   Trained {len(models)} ML models")
+
+    # Step 3: Generate response curves per combo (unified step)
+    print("\n3️⃣ Generating response curves per combo...")
+    response_curves = generate_all_response_curves(models, scalers, learned_parameters, total_budget)
+
+    # Step 4: Curve-based insights (per-combo recommendations)
+    print("\n4️⃣ Generating curve-based insights...")
+    curve_insights = generate_budget_optimization_insights(response_curves, learned_parameters)
+
+    # Step 5: Budget Optimization (global allocation)
+    print(f"\n5️⃣ Optimizing Budget Allocation (${total_budget:,.0f})...")
+    print(f"   Target Period: Month {target_month}, Quarter Month {target_quarter_month}, Week {target_week_of_quarter}")
+    optimization_results = optimize_budget_allocation(
+        total_budget=total_budget,
+        response_curves=response_curves,
+        target_month=target_month,
+        target_quarter_month=target_quarter_month,
+        target_week_of_quarter=target_week_of_quarter,
+        method=optimization_method
+    )
+
+    # Step 6: Optimization analysis
+    print("\n6️⃣ Analyzing optimization results...")
+    optimization_analysis = analyze_optimization_results(optimization_results)
+
+    return {
+        'response_data': response_data,
+        'learned_parameters': learned_parameters,
+        'models': models,
+        'scalers': scalers,
+        'response_curves': response_curves,
+        'curve_insights': curve_insights,
+        'optimization_results': optimization_results,
+        'optimization_analysis': optimization_analysis
+    }
+
+
+def generate_budget_optimization_insights(response_curves, learned_parameters):
+    """
+    Generate actionable budget optimization insights from response curves.
+    
+    Input: response_curves dict and learned_parameters dict
+    Output: Dictionary with optimization recommendations per combo
+    """
+    insights = {}
+    
+    print("\n=== BUDGET OPTIMIZATION INSIGHTS ===")
+    
+    for (Modalities, channel), curve in response_curves.items():
+        if curve is None or len(curve) == 0:
+            continue
+            
+        params = learned_parameters.get((Modalities, channel), {})
+        
+        # Find optimal spend (where marginal ROI is maximized)
+        curve_clean = curve.dropna()
+        if len(curve_clean) > 5:
+            # Find spend level with highest marginal ROI
+            max_marginal_idx = curve_clean['marginal_roi'].idxmax()
+            optimal_spend = curve_clean.loc[max_marginal_idx, 'spend']
+            optimal_conversions = curve_clean.loc[max_marginal_idx, 'predicted_conversions']
+            optimal_roi = curve_clean.loc[max_marginal_idx, 'roi']
+            
+            # Calculate efficiency metrics
+            current_spend = curve_clean['spend'].median()  # Assume current spend is median
+            current_conversions = curve_clean.loc[curve_clean['spend'].sub(current_spend).abs().idxmin(), 'predicted_conversions']
+            
+            spend_efficiency = optimal_conversions / optimal_spend if optimal_spend > 0 else 0
+            improvement_potential = (optimal_conversions - current_conversions) / current_conversions if current_conversions > 0 else 0
+            
+            insights[(Modalities, channel)] = {
+                'optimal_spend': optimal_spend,
+                'optimal_conversions': optimal_conversions,
+                'optimal_roi': optimal_roi,
+                'current_spend_estimate': current_spend,
+                'improvement_potential_pct': improvement_potential * 100,
+                'spend_efficiency': spend_efficiency,
+                'saturation_level': params.get('alpha', 2.0),
+                'carryover_effect': params.get('adstock_rate', 0.3),
+                'data_quality': params.get('data_quality', 'unknown'),
+                'model_performance': params.get('r_squared', 0.0),
+                'recommendation': 'increase' if improvement_potential > 0.1 else 'maintain'
+            }
+            
+            print(f"📊 {Modalities}-{channel}:")
+            print(f"   Optimal Spend: ${optimal_spend:,.0f}")
+            print(f"   Expected Conversions: {optimal_conversions:.1f}")
+            print(f"   ROI: {optimal_roi:.2f}")
+            print(f"   Improvement Potential: {improvement_potential*100:.1f}%")
+            print(f"   Recommendation: {insights[(Modalities, channel)]['recommendation'].upper()}")
+    
+    return insights
+
+
+def apply_attribution_weights_to_weekly_data_corrected(
+    weekly_data: pd.DataFrame, 
+    effects_by_group: Dict[Tuple, MarkovGroupResult]
+) -> pd.DataFrame:
+    """
+    Correct implementation: Apply quarterly attribution weights to weekly data.
+    
+    Method:
+    1. Calculate total quarterly conversions by (Modalities, quarter)
+    2. Apply attribution weights to get quarterly attributed conversions per channel
+    3. Distribute quarterly attributed conversions back to weekly data proportionally
+    """
+    
+    # Step 1: Calculate quarterly totals by Modalities and quarter
+    quarterly_totals = weekly_data.groupby(["Modalities", "quarter"]).agg({
+        "conversions": "sum"
+    }).reset_index()
+    quarterly_totals.rename(columns={"conversions": "total_quarterly_conversions"}, inplace=True)
+    
+    # Step 2: Convert Markov results to DataFrame
+    attribution_rows = []
+    for group_key, result in effects_by_group.items():
+        Modalities, quarter = group_key
+        for channel, weight in result.weights.items():
+            attribution_rows.append({
+                "Modalities": Modalities,
+                "quarter": quarter, 
+                "channel": channel,
+                "attribution_weight": weight,
+                "base_conversion_prob": result.base_conversion_prob,
+                "removal_effect": result.removal_effects.get(channel, 0.0)
+            })
+    
+    attribution_df = pd.DataFrame(attribution_rows)
+    
+    # Step 3: Calculate quarterly attributed conversions per channel
+    # This is where we apply the attribution weights correctly
+    quarterly_attributed = attribution_df.merge(
+        quarterly_totals, 
+        on=["Modalities", "quarter"], 
+        how="left"
+    )
+    
+    # Apply attribution weights to quarterly totals
+    quarterly_attributed["quarterly_attributed_conversions"] = (
+        quarterly_attributed["total_quarterly_conversions"] * 
+        quarterly_attributed["attribution_weight"]
+    )
+    
+    # Step 4: Calculate channel totals per quarter for proportional distribution
+    channel_quarterly_totals = weekly_data.groupby(["Modalities", "quarter", "channel"]).agg({
+        "conversions": "sum"
+    }).reset_index()
+    channel_quarterly_totals.rename(columns={"conversions": "channel_quarterly_conversions"}, inplace=True)
+    
+    # Step 5: Merge attribution results back to weekly data
+    attributed_data = weekly_data.merge(
+        quarterly_attributed[["Modalities", "quarter", "channel", 
+                            "attribution_weight", "quarterly_attributed_conversions"]], 
+        on=["Modalities", "quarter", "channel"], 
+        how="left"
+    )
+    
+    # Merge channel quarterly totals
+    attributed_data = attributed_data.merge(
+        channel_quarterly_totals,
+        on=["Modalities", "quarter", "channel"],
+        how="left"
+    )
+    
+    # Step 6: Distribute quarterly attributed conversions proportionally to weekly data
+    # Each week gets a share proportional to its contribution to the channel's quarterly total
+    attributed_data["weekly_proportion"] = (
+        attributed_data["conversions"] / 
+        attributed_data["channel_quarterly_conversions"].replace(0, 1)
+    )
+    
+    attributed_data["clicks"] = (
+        attributed_data["quarterly_attributed_conversions"] * 
+        attributed_data["weekly_proportion"]
+    )
+    
+    # Fill missing values
+    attributed_data["attribution_weight"] = attributed_data["attribution_weight"].fillna(0.0)
+    attributed_data["attributed_conversions"] = attributed_data["attributed_conversions"].fillna(0.0)
+    
+    # Clean up temporary columns
+    attributed_data = attributed_data.drop(columns=[
+        "channel_quarterly_conversions", "weekly_proportion", "quarterly_attributed_conversions"
+    ])
+    
+    return attributed_data
+
+
+def validate_attribution_logic(attributed_data: pd.DataFrame) -> None:
+    """
+    Validate that attribution logic is working correctly.
+    
+    Checks:
+    1. Sum of attributed conversions per quarter = sum of weekly attributed conversions
+    2. Attribution weights are properly applied
+    3. No double counting occurs
+    """
+    
+    # Group by Modalities and quarter to check totals
+    validation = attributed_data.groupby(["Modalities", "quarter"]).agg({
+        "conversions": "sum",
+        "attributed_conversions": "sum",
+        "attribution_weight": lambda x: x.iloc[0] if len(x.dropna()) > 0 else 0  # Get unique weight
+    }).reset_index()
+    
+    print("=== Attribution Validation ===")
+    for _, row in validation.iterrows():
+        print(f"Campaign: {row['Modalities']}, Quarter: {row['quarter']}")
+        print(f"  Total Conversions: {row['conversions']:.2f}")
+        print(f"  Total Attributed: {row['attributed_conversions']:.2f}")
+        print(f"  Ratio: {row['attributed_conversions']/row['conversions']:.4f}")
+        print()
+
+def run_complete_response_curve_pipeline(attributed_data: pd.DataFrame):
+    """
+    COMPLETE PIPELINE: Run the full response curve modeling pipeline.
+    
+    Input: attributed_data with columns:
+    - Modalities, channel, spend, attributed_conversions, time
+    
+    Output: Complete results dictionary with models, curves, and insights
+    """
+    print("=== STARTING COMPLETE RESPONSE CURVE PIPELINE ===")
+    
+    # Step 1: Prepare data with learned parameters per combo
+    print("\n1. Estimating adstock/saturation parameters per combo...")
+    response_data, learned_parameters = prepare_response_curve_data_production(attributed_data)
+    
+    # Step 2: Train ML models per combo
+    print("\n2. Training ML models per combo...")
+    models, scalers = fit_ML_per_combo(response_data)
+    
+    # Step 3: Generate response curves for each combo
+    print("\n3. Generating response curves...")
+    response_curves = {}
+    
+    for (Modalities, channel) in learned_parameters.keys():
+        if (Modalities, channel) in models:
+            curve = generate_response_curves(
+                models, scalers, learned_parameters, 
+                Modalities, channel, total_budget=None
+            )
+            if curve is not None:
+                response_curves[(Modalities, channel)] = curve
+                print(f"✅ Generated curve for {Modalities}-{channel}")
+    
+    # Step 4: Budget optimization recommendations
+    print("\n4. Generating budget optimization insights...")
+    optimization_insights = generate_budget_optimization_insights(response_curves, learned_parameters)
+    
+    return {
+        'response_data': response_data,
+        'learned_parameters': learned_parameters,
+        'models': models,
+        'scalers': scalers,
+        'response_curves': response_curves,
+        'optimization_insights': optimization_insights
+    }
+
+
+# ================== MAIN ==================
+def main():
+    """Main function for attribution modeling only"""
+    df = pd.read_csv(INPUT_CSV)
+    df = add_quarter_b2b(df)
+
+    # Step 1: Build paths per Modalities × quarter
+    paths_by_group = build_paths(df, ATTRIBUTION_GROUP_FIELDS)
+
+    # Step 2: Compute Markov removal effects per group
+    effects_by_group = compute_markov_effects(paths_by_group)
+
+    # Print preview
+    for gk, res in effects_by_group.items():
+        print(f"\nGroup {gk}:")
+        print(f"  Base Conversion Prob = {res.base_conversion_prob:.3f}")
+        print(f"  Removal Effects = {res.removal_effects}")
+        print(f"  Weights = {res.weights}")
+
+def run_interactive_whatif_analysis(
+    response_curves: Dict,
+    optimization_results: Dict,
+    total_budget: float
+) -> Dict:
+    """
+    Interactive what-if analysis allowing user to define scenarios.
+    
+    This tool helps you test different budget allocation strategies by:
+    1. Setting constraints on specific marketing channels
+    2. Comparing results against the optimal baseline
+    3. Understanding the impact of different investment strategies
+    """
+    
+    scenarios = []
+    scenario_names = []
+    
+    print("\n" + "="*80)
+    print("🎯 INTERACTIVE WHAT-IF ANALYSIS")
+    print("="*80)
+    
+    print("\n📋 WHAT THIS DOES:")
+    print("• Test different budget allocation strategies")
+    print("• Compare performance against optimal baseline")
+    print("• Understand impact of changing channel investments")
+    print("• Get insights on budget constraints and trade-offs")
+    
+    print(f"\n💰 TOTAL BUDGET: ${total_budget:,.0f}")
+    print(f"🎯 BASELINE PERFORMANCE: {optimization_results['max_predicted_conversions']:.1f} conversions")
+    
+    # Show available channels with detailed info
+    print("\n📊 AVAILABLE MARKETING CHANNELS:")
+    print("-" * 60)
+    channels = list(optimization_results['allocation_by_channel'].keys())
+    for i, combo in enumerate(channels):
+        baseline_data = optimization_results['allocation_by_channel'][combo]
+        baseline_spend = baseline_data['allocated_spend']
+        baseline_conv = baseline_data['predicted_conversions']
+        baseline_roi = baseline_data['roi']
+        
+        print(f"{i+1:2d}. {combo[0]:12s} - {combo[1]:12s}")
+        print(f"     💵 Spend: ${baseline_spend:8,.0f} ({baseline_spend/total_budget*100:5.1f}%)")
+        print(f"     📈 Conversions: {baseline_conv:6.1f}")
+        print(f"     💎 ROI: {baseline_roi:6.3f}")
+        print()
+    
+    print("\n🔧 CONSTRAINT TYPES EXPLAINED:")
+    print("• 'min': Set minimum spend (channel gets at least this amount)")
+    print("• 'max': Set maximum spend (channel gets at most this amount)")
+    print("• 'exact': Set exact spend (channel gets exactly this amount)")
+    
+    print("\n💡 EXAMPLES:")
+    print("• 'Increase Social spend to 20% of budget': Use 'exact' with amount = 20")
+    print("• 'Reduce Display spend by half': Use 'max' with amount = 50")
+    print("• 'Ensure Search gets at least $10,000': Use 'min' with amount = 10000")
+    
+    scenario_count = 0
+    
+    while True:
+        scenario_count += 1
+        print(f"\n{'='*60}")
+        print(f"🎬 SCENARIO #{scenario_count}")
+        print(f"{'='*60}")
+        
+        print("\n📝 SCENARIO SETUP:")
+        scenario_name = input("Give your scenario a descriptive name (e.g., 'Increase Social by 50%', or 'done' to finish): ").strip()
+        
+        if scenario_name.lower() == 'done':
+            break
+        
+        if not scenario_name:
+            scenario_name = f"Scenario {scenario_count}"
+        
+        print(f"\n✅ Scenario: '{scenario_name}'")
+        
+        # Build constraints for this scenario
+        constraints = {}
+        
+        while True:
+            print(f"\n🎯 CHANNEL CONSTRAINT SETUP:")
+            print("Available options:")
+            print("• Enter channel number (1-{}) to add constraint".format(len(channels)))
+            print("• Type 'help' for detailed examples")
+            print("• Type 'show' to see current constraints")
+            print("• Type 'next' to finish this scenario")
+            
+            channel_input = input("\nYour choice: ").strip().lower()
+            
+            if channel_input == 'next':
+                break
+            elif channel_input == 'help':
+                print("\n" + "="*50)
+                print("📚 DETAILED EXAMPLES:")
+                print("="*50)
+                print("\n1️⃣ INCREASE SPENDING:")
+                print("   • 'Increase Social to 20% of total budget'")
+                print("   → Channel: 1, Constraint: exact, Amount: 20")
+                print("   • 'Double Search investment'")
+                print("   → Channel: 2, Constraint: exact, Amount: 200")
+                
+                print("\n2️⃣ DECREASE SPENDING:")
+                print("   • 'Cut Display budget in half'")
+                print("   → Channel: 3, Constraint: max, Amount: 50")
+                print("   • 'Limit Email to maximum $5,000'")
+                print("   → Channel: 4, Constraint: max, Amount: 5000")
+                
+                print("\n3️⃣ MINIMUM GUARANTEES:")
+                print("   • 'Ensure Search gets at least $10,000'")
+                print("   → Channel: 2, Constraint: min, Amount: 10000")
+                print("   • 'Social must have at least 10% of budget'")
+                print("   → Channel: 1, Constraint: min, Amount: 10")
+                
+                print("\n4️⃣ COMBINED CONSTRAINTS:")
+                print("   • 'Social between $5,000 and $15,000'")
+                print("   → Add min constraint: 5000")
+                print("   → Add max constraint: 15000")
+                continue
+                
+            elif channel_input == 'show':
+                if constraints:
+                    print("\n📋 CURRENT CONSTRAINTS:")
+                    for combo, constraint in constraints.items():
+                        min_spend = constraint.get('min_spend', 0)
+                        max_spend = constraint.get('max_spend', total_budget)
+                        print(f"   • {combo[0]}-{combo[1]}: ${min_spend:,.0f} - ${max_spend:,.0f}")
+                else:
+                    print("\n📋 No constraints added yet")
+                continue
+            
+            try:
+                channel_idx = int(channel_input) - 1
+                if channel_idx < 0 or channel_idx >= len(channels):
+                    print(f"❌ Invalid channel number. Please enter 1-{len(channels)}")
+                    continue
+                    
+                selected_channel = channels[channel_idx]
+                
+                print(f"\n✅ Selected Channel: {selected_channel[0]} - {selected_channel[1]}")
+                baseline_data = optimization_results['allocation_by_channel'][selected_channel]
+                baseline_spend = baseline_data['allocated_spend']
+                baseline_conv = baseline_data['predicted_conversions']
+                
+                print(f"📊 Current allocation: ${baseline_spend:,.0f} ({baseline_spend/total_budget*100:.1f}% of budget)")
+                print(f"📈 Current conversions: {baseline_conv:.1f}")
+                
+                # Get constraint type with validation
+                while True:
+                    constraint_type = input("\nConstraint type (min/max/exact): ").strip().lower()
+                    if constraint_type in ['min', 'max', 'exact']:
+                        break
+                    print("❌ Please enter 'min', 'max', or 'exact'")
+                
+                # Get amount with better validation
+                while True:
+                    amount_input = input(f"Amount ($ or % of baseline, e.g., 5000 or 150): ").strip()
+                    try:
+                        amount = float(amount_input)
+                        if amount <= 0:
+                            print("❌ Amount must be positive")
+                            continue
+                        break
+                    except ValueError:
+                        print("❌ Please enter a valid number")
+                
+                # Handle percentage input (if amount < 1000, assume it's percentage)
+                original_amount = amount
+                if amount < 1000:  # Assume percentage
+                    amount = baseline_spend * (amount / 100)
+                    print(f"💡 Interpreted as percentage: {original_amount}% = ${amount:,.0f}")
+                
+                # Validate amount makes sense
+                if amount > total_budget:
+                    print(f"⚠️  Warning: Amount (${amount:,.0f}) exceeds total budget (${total_budget:,.0f})")
+                    proceed = input("Continue anyway? (y/n): ").lower()
+                    if proceed != 'y':
+                        continue
+                
+                # Apply constraint
+                if constraint_type == 'exact':
+                    constraints[selected_channel] = {
+                        'min_spend': amount,
+                        'max_spend': amount
+                    }
+                    print(f"✅ Added EXACT constraint: ${amount:,.0f}")
+                elif constraint_type == 'min':
+                    constraints[selected_channel] = {
+                        'min_spend': amount,
+                        'max_spend': total_budget
+                    }
+                    print(f"✅ Added MINIMUM constraint: ≥${amount:,.0f}")
+                elif constraint_type == 'max':
+                    constraints[selected_channel] = {
+                        'min_spend': 0,
+                        'max_spend': amount
+                    }
+                    print(f"✅ Added MAXIMUM constraint: ≤${amount:,.0f}")
+                
+                # Show impact preview
+                if constraint_type == 'exact':
+                    change = amount - baseline_spend
+                    change_pct = (change / baseline_spend) * 100 if baseline_spend > 0 else 0
+                    if change > 0:
+                        print(f"📈 This will INCREASE spend by ${change:,.0f} ({change_pct:+.1f}%)")
+                    elif change < 0:
+                        print(f"📉 This will DECREASE spend by ${abs(change):,.0f} ({change_pct:+.1f}%)")
+                    else:
+                        print(f"📊 This keeps spend unchanged")
+                
+            except (ValueError, IndexError):
+                print("❌ Invalid input. Please try again.")
+        
+        # Run scenario if constraints were added
+        if constraints:
+            print(f"\n🚀 Running scenario: '{scenario_name}'")
+            print("⏳ Optimizing budget allocation with constraints...")
+            
+            try:
+                scenario = run_whatif_scenario(
+                    response_curves=response_curves,
+                    total_budget=total_budget,
+                    channel_constraints=constraints
+                )
+                scenarios.append(scenario)
+                scenario_names.append(scenario_name)
+                
+                # Show immediate results with detailed channel breakdown
+                baseline_conv = optimization_results['max_predicted_conversions']
+                scenario_conv = scenario['predicted_conversions']
+                impact = scenario_conv - baseline_conv
+                impact_pct = (impact / baseline_conv) * 100 if baseline_conv > 0 else 0
+                
+                print(f"\n📊 SCENARIO RESULTS:")
+                print(f"   Baseline conversions: {baseline_conv:.1f}")
+                print(f"   Scenario conversions: {scenario_conv:.1f}")
+                if impact >= 0:
+                    print(f"   📈 Impact: +{impact:.1f} conversions (+{impact_pct:+.1f}%)")
+                else:
+                    print(f"   📉 Impact: {impact:.1f} conversions ({impact_pct:+.1f}%)")
+                
+                # Detailed channel-by-channel breakdown
+                print(f"\n📋 DETAILED CHANNEL BREAKDOWN:")
+                print("-" * 100)
+                print(f"{'Channel':<25} {'Old Budget':<12} {'New Budget':<12} {'Budget Change':<15} {'Conv Change':<12} {'New ROI':<10} {'Status':<10}")
+                print("-" * 100)
+                
+                for channel_key in channels:
+                    baseline_data = optimization_results['allocation_by_channel'][channel_key]
+                    scenario_data = scenario['allocation_by_channel'][channel_key]
+                    
+                    baseline_spend = baseline_data['allocated_spend']
+                    scenario_spend = scenario_data['allocated_spend']
+                    baseline_conv_ch = baseline_data['predicted_conversions']
+                    scenario_conv_ch = scenario_data['predicted_conversions']
+                    
+                    spend_change = scenario_spend - baseline_spend
+                    conv_change = scenario_conv_ch - baseline_conv_ch
+                    new_roi = scenario_data['roi']
+                    
+                    # Determine status
+                    if channel_key in constraints:
+                        status = "🔒 Constrained"
+                    elif spend_change > 0:
+                        status = "📈 Increased"
+                    elif spend_change < 0:
+                        status = "📉 Decreased"
+                    else:
+                        status = "➡️ Unchanged"
+                    
+                    channel_name = f"{channel_key[0]}-{channel_key[1]}"
+                    
+                    # Format amounts
+                    old_budget_str = f"${baseline_spend:,.0f}"
+                    new_budget_str = f"${scenario_spend:,.0f}"
+                    spend_change_str = f"${spend_change:+,.0f}"
+                    conv_change_str = f"{conv_change:+.1f}"
+                    
+                    print(f"{channel_name:<25} {old_budget_str:<12} {new_budget_str:<12} {spend_change_str:<15} {conv_change_str:<12} {new_roi:<10.3f} {status:<10}")
+                
+                print("-" * 100)
+                
+                # Summary of total changes
+                total_spend_change = sum(scenario['allocation_by_channel'][ch]['allocated_spend'] - 
+                                       optimization_results['allocation_by_channel'][ch]['allocated_spend'] 
+                                       for ch in channels)
+                print(f"💰 Total budget reallocation: ${total_spend_change:+,.0f}")
+                print(f"📊 Budget utilization: {sum(scenario['allocation_by_channel'][ch]['allocated_spend'] for ch in channels):,.0f} / {total_budget:,.0f}")
+                
+            except Exception as e:
+                print(f"❌ Error running scenario: {str(e)}")
+                print("This scenario will be skipped.")
+        else:
+            print("⚠️  No constraints added. This scenario will be skipped.")
+    
+    # Final results and visualization
+    if scenarios:
+        print(f"\n{'='*80}")
+        print(f"📊 FINAL SCENARIO COMPARISON")
+        print(f"{'='*80}")
+        
+        # Show detailed comparison table for all scenarios
+        print(f"\n📋 COMPREHENSIVE CHANNEL ALLOCATION COMPARISON:")
+        print("=" * 120)
+        
+        # Create header
+        header = f"{'Channel':<25}"
+        header += f"{'Baseline':<18}"
+        for name in scenario_names:
+            header += f"{name[:16]:<18}"
+        header += f"{'Best ROI':<10}"
+        print(header)
+        print("-" * 130)
+        
+        # Show spend allocation for each channel
+        for channel_key in channels:
+            baseline_spend = optimization_results['allocation_by_channel'][channel_key]['allocated_spend']
+            baseline_conv = optimization_results['allocation_by_channel'][channel_key]['predicted_conversions']
+            
+            row = f"{channel_key[0]}-{channel_key[1]:<20}"
+            row += f"${baseline_spend:,.0f} ({baseline_conv:.1f})"
+            
+            # Find best ROI for this channel
+            best_roi = optimization_results['allocation_by_channel'][channel_key]['roi']
+            best_scenario = "Baseline"
+            
+            for i, scenario in enumerate(scenarios):
+                scenario_spend = scenario['allocation_by_channel'][channel_key]['allocated_spend']
+                scenario_conv = scenario['allocation_by_channel'][channel_key]['predicted_conversions']
+                scenario_roi = scenario['allocation_by_channel'][channel_key]['roi']
+                
+                # Format as: $Budget (Conversions)
+                row += f"${scenario_spend:,.0f} ({scenario_conv:.1f})"
+                
+                if scenario_roi > best_roi:
+                    best_roi = scenario_roi
+                    best_scenario = scenario_names[i]
+            
+            row += f"{best_roi:.3f}"
+            print(row)
+        
+        print("-" * 130)
+        
+        # Show total conversions summary
+        print(f"\n🎯 TOTAL CONVERSIONS SUMMARY:")
+        print("-" * 60)
+        print(f"{'Scenario':<25} {'Total Conversions':<18} {'Change':<15}")
+        print("-" * 60)
+        
+        baseline_conv = optimization_results['max_predicted_conversions']
+        print(f"{'Baseline (Optimal)':<25} {baseline_conv:<18.1f} {'0.0':<15}")
+        
+        for name, scenario in zip(scenario_names, scenarios):
+            scenario_conv = scenario['predicted_conversions']
+            change = scenario_conv - baseline_conv
+            change_pct = (change / baseline_conv) * 100 if baseline_conv > 0 else 0
+            change_str = f"{change:+.1f} ({change_pct:+.1f}%)"
+            print(f"{name:<25} {scenario_conv:<18.1f} {change_str:<15}")
+        
+        print("-" * 60)
+        
+        comparison = compare_scenarios(
+            baseline_results=optimization_results,
+            scenario_results=scenarios,
+            scenario_names=scenario_names
+        )
+        
+        # Visualize
+        print("\n📈 Generating visualization...")
+        # visualize_whatif_scenarios(
+        #     baseline_results=optimization_results,
+        #     scenario_results=scenarios,
+        #     scenario_names=scenario_names,
+        #     save_path='whatif_scenarios.png'
+        # )
+        
+        # Save detailed what-if results as CSV
+        detailed_csv_data = []
+        
+        # Add baseline data
+        for channel_key in channels:
+            baseline_data = optimization_results['allocation_by_channel'][channel_key]
+            detailed_csv_data.append({
+                'scenario': 'Baseline (Optimal)',
+                'channel_modality': channel_key[0],
+                'channel_name': channel_key[1],
+                'allocated_spend': baseline_data['allocated_spend'],
+                'predicted_conversions': baseline_data['predicted_conversions'],
+                'roi': baseline_data['roi'],
+                'spend_percentage': (baseline_data['allocated_spend'] / total_budget) * 100,
+                'total_conversions': optimization_results['max_predicted_conversions']
+            })
+        
+        # Add scenario data
+        for scenario_name, scenario in zip(scenario_names, scenarios):
+            for channel_key in channels:
+                scenario_data = scenario['allocation_by_channel'][channel_key]
+                baseline_data = optimization_results['allocation_by_channel'][channel_key]
+                
+                detailed_csv_data.append({
+                    'scenario': scenario_name,
+                    'channel_modality': channel_key[0],
+                    'channel_name': channel_key[1],
+                    'allocated_spend': scenario_data['allocated_spend'],
+                    'predicted_conversions': scenario_data['predicted_conversions'],
+                    'roi': scenario_data['roi'],
+                    'spend_percentage': (scenario_data['allocated_spend'] / total_budget) * 100,
+                    'total_conversions': scenario['predicted_conversions'],
+                    'budget_change': scenario_data['allocated_spend'] - baseline_data['allocated_spend'],
+                    'conversion_change': scenario_data['predicted_conversions'] - baseline_data['predicted_conversions'],
+                    'budget_change_pct': ((scenario_data['allocated_spend'] - baseline_data['allocated_spend']) / baseline_data['allocated_spend'] * 100) if baseline_data['allocated_spend'] > 0 else 0,
+                    'conversion_change_pct': ((scenario_data['predicted_conversions'] - baseline_data['predicted_conversions']) / baseline_data['predicted_conversions'] * 100) if baseline_data['predicted_conversions'] > 0 else 0
+                })
+        
+        # Save to CSV
+        detailed_df = pd.DataFrame(detailed_csv_data)
+        detailed_csv_filename = 'whatif_detailed_results.csv'
+        detailed_df.to_csv(detailed_csv_filename, index=False)
+        
+        comparison.to_csv('whatif_scenario_comparison.csv', index=False)
+        print("\n💾 Results saved:")
+        print("   • 'whatif_scenarios.png' - Visual comparison charts")
+        print("   • 'whatif_scenario_comparison.csv' - Summary comparison data")
+        print("   • 'whatif_detailed_results.csv' - Detailed channel-level results")
+        
+        return {
+            'scenarios': scenarios,
+            'names': scenario_names,
+            'comparison': comparison
+        }
+    else:
+        print("\n⚠️  No scenarios were created. Nothing to compare.")
+        return {
+            'scenarios': [],
+            'names': [],
+            'comparison': None
+        }
+
+def main_complete_pipeline():
+    CSV_FILE = os.getenv("CSV_FILE") 
+    campaign_data_path = os.path.join(os.path.dirname(__file__), "data", CSV_FILE) # print(f"\nLoading campaign data from: {campaign_data_path}")
+    
+    # Read and prepare the campaign data
+    campaign_data = pd.read_csv(campaign_data_path)
+    
+    # Ensure required columns are present and in the correct format
+    required_columns = ['Modalities', 'channel', 'time', 'spend', 'impressions', 'clicks', 'conversions', 'leads']
+    if not all(col in campaign_data.columns for col in required_columns):
+        raise ValueError(f"Input CSV must contain all required columns: {required_columns}")
+    
+    # Convert time column to datetime if it's not already
+    if not pd.api.types.is_datetime64_any_dtype(campaign_data['time']):
+        campaign_data['time'] = pd.to_datetime(campaign_data['time'])
+    
+    print(f"Loaded {len(campaign_data)} campaign records")
+    print("Campaign types:", campaign_data['Modalities'].unique())
+    print("Channels:", campaign_data['channel'].unique())
+    
+    # Prepare the data for attribution
+    weekly_data = prepare_weekly_data_for_attribution(campaign_data)
+    print(weekly_data)
+    
+    # Step 3: Budget optimization (NEW)
+    print("\n=== STEP 4: BUDGET OPTIMIZATION ===")
+
+    total_budget = float(input("Enter your budget please: ")) 
+    optimization_results_and_insights = run_complete_budget_optimization_pipeline(
+        attributed_data=weekly_data,
+        total_budget=total_budget,
+        target_month=6,  
+        target_quarter_month=1,  
+        target_week_of_quarter=2,  
+        optimization_method='SLSQP' 
+    )
+
+    optimization_results = optimization_results_and_insights["optimization_results"]
+    response_curves = optimization_results_and_insights["response_curves"]
+
+    if optimization_results: 
+        # Save results
+        optimization_df = pd.DataFrame([
+            {
+                'channel_combo': f"{combo[0]}-{combo[1]}",
+                'Modalities': combo[0],
+                'channel': combo[1],
+                'allocated_spend': data['allocated_spend'],
+                'spend_percentage': data['spend_percentage'],
+                'predicted_conversions': data['predicted_conversions'],
+                'roi': data['roi']
+            }
+            for combo, data in optimization_results['allocation_by_channel'].items()
+        ])
+    
+        optimization_df.to_csv('optimal_budget_allocation.csv', index=False)
+        print(f"\n💾 Saved optimal allocation to 'optimal_budget_allocation.csv'")
+    else: 
+        print("Skill issues. Prat is a loser.")
+    
+        print("\n=== WHAT-IF SCENARIO ANALYSIS ===")
+    
+    # Interactive mode
+    run_whatif = input("\nRun what-if analysis? (y/n): ").lower()
+    
+    if run_whatif == 'y':
+        whatif_results = run_interactive_whatif_analysis(
+            response_curves=response_curves,
+            optimization_results=optimization_results,
+            total_budget=total_budget
+        )
+    
+
+if __name__ == "__main__":
+    main_complete_pipeline()

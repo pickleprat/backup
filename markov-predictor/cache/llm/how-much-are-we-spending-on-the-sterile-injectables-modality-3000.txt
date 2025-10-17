@@ -1,0 +1,12 @@
+The total budget allocated to the **Sterile Injectables** modality is **\$281**, representing **9.4\%** of the total budget of \$3,000.
+
+Here is the breakdown of the budget and predicted clicks for Sterile Injectables channels:
+
+| Channel Name                        | Budget | Predicted Clicks |
+| :---------------------------------- | :----- | :--------------- |
+| Sterile Injectables-PPC Ads         | $151   | 399              |
+| Sterile Injectables-Media Buy       | $80    | 96               |
+| Sterile Injectables-Linkedin Ads    | $32    | 158              |
+| Sterile Injectables-Google Display Ads | $18    | 213              |
+| Sterile Injectables-Linkedin Organic | $0     | 0                |
+| **Total**                           | **$281** | **866**          |

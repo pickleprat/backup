@@ -1,0 +1,57 @@
+Based on the optimization data, your total investment in Social channels is \$579. This represents 19% of the total budget of \$3,000.
+
+Here's a breakdown of the budget allocation for each Social channel:
+
+### Social Channel Budget Allocation
+
+| Channel Name                  | Budget ($) |
+| :---------------------------- | :--------- |
+| Oral Solid Dose-Linkedin Organic | 86         |
+| mAbs-Linkedin Ads             | 81         |
+| CDMO-Linkedin Organic         | 75         |
+| Large Molecule-Linkedin Ads   | 52         |
+| Large Molecule-Linkedin Organic | 51         |
+| Oral Solid Dose-Linkedin Ads  | 49         |
+| Small Molecule-Linkedin Ads   | 46         |
+| Small Molecule-Linkedin Organic | 45         |
+| API-Linkedin Ads              | 35         |
+| Sterile Injectables-Linkedin Ads | 32         |
+| mAbs-Linkedin Organic         | 27         |
+| CDMO-Linkedin Ads             | 0          |
+| API-Linkedin Organic          | 0          |
+| Sterile Injectables-Linkedin Organic | 0          |
+| **Total**                     | **579**    |
+
+### Key Insights
+
+*   **Significant Investment:** Social channels collectively receive a notable portion of your budget, making up 19% of the total spend.
+*   **Diverse Allocation:** The investment is spread across 11 active social channels, with varying budgets.
+*   **Zero Allocation:** Three social channels (CDMO-Linkedin Ads, API-Linkedin Organic, Sterile Injectables-Linkedin Organic) currently have no budget allocated.
+*   **Top Social Spenders:** "Oral Solid Dose-Linkedin Organic" (\$86) and "mAbs-Linkedin Ads" (\$81) are the top two social channels by budget, however, "Oral Solid Dose-Linkedin Organic" also delivers a high predicted outcome with 503 clicks.
+
+For performance comparison, let's look at the predicted clicks alongside the budget for these social channels:
+
+### Social Channel Performance Overview
+
+| Channel Name                  | Budget ($) | Predicted Clicks |
+| :---------------------------- | :--------- | :--------------- |
+| Oral Solid Dose-Linkedin Organic | 86         | 503              |
+| mAbs-Linkedin Ads             | 81         | 110              |
+| CDMO-Linkedin Organic         | 75         | 182              |
+| Large Molecule-Linkedin Ads   | 52         | 147              |
+| Large Molecule-Linkedin Organic | 51         | 65               |
+| Oral Solid Dose-Linkedin Ads  | 49         | 128              |
+| Small Molecule-Linkedin Ads   | 46         | 360              |
+| Small Molecule-Linkedin Organic | 45         | 103              |
+| API-Linkedin Ads              | 35         | 197              |
+| Sterile Injectables-Linkedin Ads | 32         | 158              |
+| mAbs-Linkedin Organic         | 27         | 88               |
+| CDMO-Linkedin Ads             | 0          | 0                |
+| API-Linkedin Organic          | 0          | 0                |
+| Sterile Injectables-Linkedin Organic | 0          | 0                |
+
+### Performance Insights
+
+*   **High Efficiency:** "Oral Solid Dose-Linkedin Organic" (\$86 for 503 clicks) and "Small Molecule-Linkedin Ads" (\$46 for 360 clicks) demonstrate strong click generation for their respective budgets within the social category.
+*   **Opportunity for Review:** Channels like "Large Molecule-Linkedin Organic" (\$51 for 65 clicks) and "mAbs-Linkedin Organic" (\$27 for 88 clicks) might warrant further analysis to optimize their budget given their predicted click outcomes compared to others.
+*   **Untapped Potential:** The channels with \$0 budget and 0 predicted clicks (CDMO-Linkedin Ads, API-Linkedin Organic, Sterile Injectables-Linkedin Organic) represent potential areas for future testing if aiming to diversify social channel engagement.

@@ -1,0 +1,161 @@
+
+## What-If Analysis Results
+
+**I understood your request:** The user is asking what would happen if the budget for mAbs-PPC Ads was set to $30.
+
+### Your Fixed Allocations
+- **mAbs-PPC Ads**: $30.00 (baseline: $0.00, change: +30)
+
+
+### Performance Comparison
+| Metric | Baseline | Your Scenario | Change |
+|--------|----------|---------------|--------|
+| **Total Clicks** | 6,520 | 6,309 | -211 (-3.2%) |
+
+### Complete Optimized Allocation
+*(Unspecified channels were optimally allocated with remaining $2,970.00)*
+
+
+**Oral Solid Dose-Media Buy** 📈
+- Budget: $551.27 (18%)
+- Clicks: 263 (Δ +3)
+
+**Small Molecule-Linkedin Organic** 📈
+- Budget: $551.02 (18%)
+- Clicks: 185 (Δ +82)
+
+**Small Molecule-PPC Ads** 📈
+- Budget: $367.38 (12%)
+- Clicks: 217 (Δ +3)
+
+**CDMO-Media Buy**
+- Budget: $367.35 (12%)
+- Clicks: 97 (Δ +1)
+
+**CDMO-Linkedin Ads** 📈
+- Budget: $367.34 (12%)
+- Clicks: 139 (Δ +139)
+
+**API-Media Buy**
+- Budget: $367.33 (12%)
+- Clicks: 235 (Δ +0)
+
+**Oral Solid Dose-Google Display Ads** 📉
+- Budget: $188.35 (6%)
+- Clicks: 407 (Δ +1)
+
+**CDMO-PPC Ads** 📈
+- Budget: $181.03 (6%)
+- Clicks: 86 (Δ +1)
+
+**mAbs-PPC Ads** 🔒 (Fixed)
+- Budget: $30.00 (1%)
+- Clicks: 186 (Δ +186)
+
+**API-Google Display Ads** 📉
+- Budget: $1.44 (0%)
+- Clicks: 356 (Δ +1)
+
+**mAbs-Linkedin Ads** 📉
+- Budget: $1.44 (0%)
+- Clicks: 111 (Δ +1)
+
+**Sterile Injectables-Media Buy** 📉
+- Budget: $1.44 (0%)
+- Clicks: 97 (Δ +1)
+
+**Sterile Injectables-PPC Ads** 📉
+- Budget: $1.44 (0%)
+- Clicks: 399 (Δ +0)
+
+**mAbs-Google Display Ads** 📉
+- Budget: $1.44 (0%)
+- Clicks: 114 (Δ +0)
+
+**Sterile Injectables-Linkedin Ads** 📉
+- Budget: $1.44 (0%)
+- Clicks: 158 (Δ +0)
+
+**Small Molecule-Google Display Ads** 📉
+- Budget: $1.44 (0%)
+- Clicks: 165 (Δ +0)
+
+**API-Linkedin Ads** 📉
+- Budget: $1.44 (0%)
+- Clicks: 197 (Δ +0)
+
+**Large Molecule-Linkedin Ads** 📉
+- Budget: $1.44 (0%)
+- Clicks: 148 (Δ +1)
+
+**Small Molecule-Linkedin Ads** 📉
+- Budget: $1.44 (0%)
+- Clicks: 361 (Δ +1)
+
+**Oral Solid Dose-Linkedin Organic** 📉
+- Budget: $1.44 (0%)
+- Clicks: 503 (Δ +0)
+
+**Oral Solid Dose-PPC Ads** 📉
+- Budget: $1.44 (0%)
+- Clicks: 600 (Δ +0)
+
+**Oral Solid Dose-Linkedin Ads** 📉
+- Budget: $1.44 (0%)
+- Clicks: 128 (Δ +0)
+
+**CDMO-Linkedin Organic** 📉
+- Budget: $1.44 (0%)
+- Clicks: 182 (Δ +0)
+
+**Small Molecule-Media Buy** 📉
+- Budget: $1.44 (0%)
+- Clicks: 134 (Δ +1)
+
+**Large Molecule-Linkedin Organic** 📉
+- Budget: $1.44 (0%)
+- Clicks: 65 (Δ +0)
+
+**Large Molecule-Google Display Ads** 📉
+- Budget: $1.44 (0%)
+- Clicks: 146 (Δ +0)
+
+**CDMO-Google Display Ads** 📉
+- Budget: $1.44 (0%)
+- Clicks: 280 (Δ +0)
+
+**Sterile Injectables-Google Display Ads** 📉
+- Budget: $1.44 (0%)
+- Clicks: 214 (Δ +1)
+
+**mAbs-Media Buy** 📉
+- Budget: $1.44 (0%)
+- Clicks: 137 (Δ +1)
+
+**API-PPC Ads** 📉
+- Budget: $0.03 (0%)
+- Clicks: 0 (Δ +0)
+
+**Large Molecule-Media Buy** 📉
+- Budget: $0.01 (0%)
+- Clicks: 0 (Δ +0)
+
+**API-Linkedin Organic**
+- Budget: $0.00 (0%)
+- Clicks: 0 (Δ +0)
+
+**mAbs-Linkedin Organic** 📉
+- Budget: $0.00 (0%)
+- Clicks: 0 (Δ +0)
+
+**Sterile Injectables-Linkedin Organic**
+- Budget: $0.00 (0%)
+- Clicks: 0 (Δ +0)
+
+**Large Molecule-PPC Ads** 📉
+- Budget: $0.00 (0%)
+- Clicks: 0 (Δ +0)
+
+
+### 💡 Insights
+⚠️ This reallocation results in **211 fewer clicks** than the optimal baseline. The constraints you set may be limiting performance.

@@ -1,0 +1,15 @@
+
+**Oral Solid Dose-PPC Ads** has not received the highest budget despite generating the most clicks because the channel has likely reached its **saturation point** — beyond a certain spend, additional budget yields diminishing returns in clicks. The optimization model distributes the total budget of **$3,000** across **35 channels** to maximize overall predicted clicks (**6,520**).
+
+**Comparison with the channel that received the highest budget, Large Molecule-PPC Ads:**
+
+| Channel                 | Budget | Predicted Clicks |
+| ----------------------- | ------ | ---------------- |
+| Oral Solid Dose-PPC Ads | $59    | 600              |
+| Large Molecule-PPC Ads  | $368   | 276              |
+
+**Key Insights:**
+
+* **Saturation Effect:** Oral Solid Dose-PPC Ads achieves 600 clicks with just $59, indicating strong efficiency at lower spend levels. However, increasing its budget further would result in diminishing incremental clicks, suggesting the channel is near or at its saturation point.
+* **Optimization Rationale:** The model allocates more budget to other channels, such as Large Molecule-PPC Ads ($368 for 276 clicks), because they still have headroom to absorb additional spend and generate incremental clicks.
+* **Maximizing Total Clicks:** By limiting spend on highly efficient but saturated channels like Oral Solid Dose-PPC Ads, the optimization model strategically reallocates funds to other channels to achieve the **maximum total clicks (6,520)** across the entire portfolio of 35 channels.
